@@ -15,3 +15,6 @@ venv/
 *.db
 .streamlit/
 .pytest_cache/
+
+# 工具内部数据
+.reasonix/
