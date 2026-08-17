@@ -18,3 +18,11 @@ venv/
 
 # 工具内部数据
 .reasonix/
+.idea/
+.venv/
+__pycache__/
+logs/
+data/
+reports/
+提示词.txt
+GitHub-Trending-项目开发文档.docx
