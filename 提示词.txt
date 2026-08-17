@@ -1,0 +1,395 @@
+
+---
+
+# GitHub Trending 自动化分析工具 - 项目开发
+
+## 一、项目概述
+
+### 1.1 项目背景
+开发者需要持续追踪GitHub热门开源项目动态，但手动浏览效率低且无法量化趋势。本项目旨在构建一个自动化工具，每日抓取GitHub Trending数据，通过数据分析生成可视化报告，帮助开发者快速掌握技术生态变化。
+
+### 1.2 项目目标
+- 构建稳定可靠的GitHub Trending数据采集系统
+- 建立历史趋势数据库，支持多维度分析
+- 每日自动生成可视化HTML报告
+- 提供Web界面供用户交互查询
+- **产出物**：完整可运行的程序 + 每日自动生成的报告
+
+### 1.3 成功标准
+- [ ] 能稳定爬取GitHub Trending（含多语言、多时间范围）
+- [ ] 数据正确存储至SQLite，无重复/丢失
+- [ ] 每日生成包含图表和数据的HTML报告
+- [ ] Web界面可正常展示和筛选数据
+- [ ] 代码规范、文档完整、易于扩展
+
+---
+
+## 二、功能需求详情
+
+### 2.1 数据采集模块（优先级：P0）
+
+**输入参数：**
+```python
+{
+    "language": "Python", 
+    "since": "daily"      
+}
+```
+
+**爬取逻辑：**
+1. 构造URL：`https://github.com/trending/{language}?since={since}`
+2. 使用`requests`获取页面，`BeautifulSoup`解析
+3. 提取每个仓库卡片中的以下字段：
+
+| 字段 | CSS选择器/提取方式 | 说明 |
+|------|-------------------|------|
+| repository_name | `h1.h3 a` | 格式: "owner/repo" |
+| description | `p.color-fg-muted` | 若为空则填"无描述" |
+| language | `span[itemprop="programmingLanguage"]` | 可能不存在 |
+| stars_today | `span.d-inline-block svg[aria-label="star"]` 父级文本 | 如 "1,234 stars today" |
+| total_stars | `a[href$="/stargazers"]` | 去除逗号 |
+| total_forks | `a[href$="/forks"]` | 去除逗号 |
+| author | repository_name 的 '/' 前部分 | 从仓库名提取 |
+
+**异常处理：**
+- 请求失败重试3次（间隔指数退避）
+- 字段缺失时使用默认值（如language="Unknown"）
+- 记录日志到`logs/crawler.log`
+
+**去重策略：**
+- 以`(repository_name, crawl_date)`为联合唯一键
+- 每日只存储当日最新数据
+
+---
+
+### 2.2 数据存储模块（优先级：P0）
+
+**数据库文件**：`data/trending.db`
+
+**表结构设计：**
+
+**表1: repositories**
+```sql
+CREATE TABLE repositories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo_name TEXT UNIQUE NOT NULL,        -- "owner/repo"
+    author TEXT NOT NULL,
+    description TEXT,
+    language TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+```
+
+**表2: daily_snapshots**
+```sql
+CREATE TABLE daily_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo_id INTEGER NOT NULL,
+    crawl_date DATE NOT NULL,
+    total_stars INTEGER DEFAULT 0,
+    total_forks INTEGER DEFAULT 0,
+    stars_today INTEGER DEFAULT 0,          -- 今日新增Star数
+    rank INTEGER,                           -- 当日排名
+    FOREIGN KEY (repo_id) REFERENCES repositories(id),
+    UNIQUE(repo_id, crawl_date)
+);
+```
+
+**索引建议：**
+```sql
+CREATE INDEX idx_snapshots_date ON daily_snapshots(crawl_date);
+CREATE INDEX idx_snapshots_repo ON daily_snapshots(repo_id);
+CREATE INDEX idx_repos_language ON repositories(language);
+```
+
+**操作接口（database.py需提供）：**
+```python
+def save_trending_data(repos: List[Dict]) -> int:  # 返回插入记录数
+def get_repo_history(repo_name: str, days: int=30) -> pd.DataFrame
+def get_trending_by_date(date: str, language: str=None) -> pd.DataFrame
+def get_language_ranking(date: str) -> pd.DataFrame
+```
+
+---
+
+### 2.3 数据分析模块（优先级：P1）
+
+**计算指标：**
+
+1. **增长率（每日增量）**
+   ```
+   growth_rate = (今日总Star - 昨日总Star) / 昨日总Star × 100%
+   ```
+   > 注：需使用`daily_snapshots`表中`total_stars`字段计算
+
+2. **语言热度排名**
+   - 统计当日各语言仓库数量
+   - 统计各语言总Star数
+   - 计算语言占比（仓库数/总仓库数）
+
+3. **爆款仓库识别**
+   - 条件：`stars_today > 1000`（可配置）
+   - 额外标记：`is_viral = True`
+
+4. **趋势分析**
+   - 过去7天各仓库Star增长趋势
+   - 增长率Top 10仓库
+
+**输出数据格式：**
+```python
+{
+    "date": "2026-08-17",
+    "total_repos": 25,
+    "languages": {
+        "Python": {"count": 10, "total_stars": 50000},
+        "JavaScript": {"count": 8, "total_stars": 30000}
+    },
+    "top_repos": [
+        {"name": "repo1", "stars_today": 1500, "growth_rate": 0.15}
+    ],
+    "viral_repos": [...],
+    "trend_data": pd.DataFrame  # 7天趋势
+}
+```
+
+---
+
+### 2.4 可视化报告模块（优先级：P1）
+
+**图表需求（使用matplotlib + seaborn）：**
+
+| 图表类型 | 数据来源 | 风格要求 |
+|---------|---------|---------|
+| 饼图 | 各语言仓库数量 | 显示百分比，图例在外侧 |
+| 柱状图 | Top 10 仓库（按今日Star） | 颜色渐变，数值标签 |
+| 折线图 | 过去7天Star增长趋势（Top 3仓库） | 不同颜色线条，标记点 |
+
+**图表存储：**
+- 保存为PNG格式，分辨率300dpi
+- 路径：`static/images/{date}/chart1.png`
+- 中文支持：需配置中文字体（SimHei或Microsoft YaHei）
+
+**HTML报告（Jinja2模板）：**
+
+报告应包含：
+1. 报告生成日期、统计范围
+2. 数据概览卡片（总仓库数、总Star数、爆款数量）
+3. 图表嵌入（使用`<img>`标签）
+4. Top 20 仓库表格（可排序）
+5. 语言分布总结
+
+**模板示例结构：**
+```html
+<!DOCTYPE html>
+<html>
+<head>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <header>GitHub Trending 日报 - {{ date }}</header>
+    <section class="stats">
+        <div class="card">总仓库: {{ total }}</div>
+        <div class="card">爆款: {{ viral_count }}</div>
+    </section>
+    <section class="charts">
+        <img src="{{ pie_chart }}" alt="语言分布">
+        <img src="{{ bar_chart }}" alt="Top 10">
+        <img src="{{ line_chart }}" alt="趋势">
+    </section>
+    <section class="table">
+        {{ table_html | safe }}
+    </section>
+</body>
+</html>
+```
+
+---
+
+### 2.5 Web界面（优先级：P2 - 可选）
+
+**使用Streamlit（推荐，更轻量）：**
+
+```python
+# web/app.py
+import streamlit as st
+import pandas as pd
+from src.database import Database
+
+st.title("📊 GitHub Trending 分析平台")
+
+# 侧边栏筛选
+date = st.sidebar.date_input("选择日期")
+language = st.sidebar.selectbox("语言", ["全部", "Python", "JavaScript", "Go"])
+
+# 加载数据
+db = Database()
+data = db.get_trending_by_date(date, language)
+
+# 展示
+st.subheader(f"📈 {date} 热门仓库")
+st.dataframe(data)
+
+st.subheader("📊 语言分布")
+st.pyplot(visualizer.language_pie(data))
+```
+
+**功能要求：**
+- 日期选择器（默认今日）
+- 语言筛选下拉框
+- 展示统计摘要和图表
+- 支持导出CSV
+
+---
+
+## 三、技术实现要求
+
+### 3.1 架构设计
+```
+┌─────────────┐      ┌─────────────┐      ┌─────────────┐
+│   Crawler   │──────▶│  Database   │──────▶│  Analyzer   │
+│  (requests  │      │  (sqlite3)  │      │   (pandas)  │
+│   + BS4)    │      └─────────────┘      └──────┬──────┘
+└─────────────┘                                    │
+                                                   ▼
+┌─────────────┐      ┌─────────────┐      ┌─────────────┐
+│  Scheduler  │──────▶│   Main      │──────▶│ Visualizer  │
+│ (schedule)  │      │  Pipeline   │      │ (matplotlib)│
+└─────────────┘      └─────────────┘      └──────┬──────┘
+                                                   │
+                                                   ▼
+                                          ┌─────────────┐
+                                          │   Report    │
+                                          │  Generator  │
+                                          │  (Jinja2)   │
+                                          └─────────────┘
+```
+
+### 3.2 定时任务设计
+- 使用`schedule`库，每天UTC 0:00执行
+- 也可通过命令行参数触发：`python main.py --run-now`
+- 日志记录每次执行状态
+
+**配置（config.py）：**
+```python
+CRAWL_CONFIG = {
+    "languages": ["", "Python", "JavaScript", "Go", "Java", "C++"],
+    "since": "daily",
+    "retry": 3,
+    "timeout": 10
+}
+SCHEDULE_TIME = "00:00"  # UTC
+REPORT_PATH = "reports/"
+IMAGE_PATH = "static/images/"
+```
+
+### 3.3 代码规范
+- 使用`black`格式化代码
+- 遵循PEP 8命名规范
+- 每个函数需有docstring
+- 类型注解（Type Hints）为加分项
+
+### 3.4 测试要求（可选）
+- 对爬虫编写单元测试（Mock响应）
+- 对数据库操作编写集成测试
+
+---
+
+## 四、进阶功能（可选）
+
+如有余力，可选择性实现以下功能：
+
+| 功能 | 优先级 | 技术方案 |
+|------|--------|---------|
+| 邮件推送 | P2 | `smtplib` + `email` 库，每日发送HTML报告 |
+| 代理池 | P3 | `requests` + 代理列表，防止IP被封 |
+| 趋势预测 | P3 | `scikit-learn` 线性回归预测未来7天Star |
+| Docker部署 | P2 | 编写Dockerfile，一键部署 |
+| 增量爬取 | P2 | 仅爬取新增仓库，减少请求量 |
+
+---
+
+## 五、开发阶段与交付物
+
+### 5.1 开发阶段
+
+| 阶段 | 任务 | 交付物 |
+|------|------|--------|
+| **Phase 1**（2天） | 搭建项目结构、编写爬虫和数据库模块 | 能爬取并存储数据 |
+| **Phase 2**（1.5天） | 数据分析与可视化模块 | 生成图表 |
+| **Phase 3**（1天） | HTML报告生成 | 完整日报 |
+| **Phase 4**（1天） | Web界面开发 | 可交互展示 |
+| **Phase 5**（0.5天） | 定时任务集成与测试 | 全流程自动化 |
+
+### 5.2 最终交付物清单
+- [ ] 完整项目源码（Git仓库）
+- [ ] `requirements.txt` 依赖列表
+- [ ] `README.md` 安装与运行说明
+- [ ] 示例报告（HTML + 图表图片）
+- [ ] 数据库示例（含至少7天数据）
+- [ ] 日志文件示例
+
+---
+
+## 六、AI开发协作指南
+
+### 6.1 对AI的指令模板
+
+当你向AI请求代码时，请使用以下格式：
+
+```
+【任务】实现 src/crawler.py 的爬取逻辑
+【输入】language: str, since: str
+【输出】List[Dict] 包含仓库字段
+【约束】
+- 使用BeautifulSoup解析
+- 需处理CSS选择器异常
+- 字段缺失时使用默认值
+- 增加User-Agent轮换
+【参考】GitHub Trending URL: https://github.com/trending/{language}?since={since}
+```
+
+### 6.2 开发提示
+
+1. **先实现核心，后优化**：先保证单次爬取成功，再处理异常和重试
+2. **数据先行**：先完成存储模块，方便调试其他模块
+3. **增量开发**：每个模块独立可测，集成时减少Bug
+4. **善用AI辅助**：
+   - 让AI生成CSS选择器代码
+   - 让AI优化SQL查询性能
+   - 让AI设计美观的图表样式
+5. **文档同步**：每次新增功能更新README
+
+### 6.3 常见问题与解决方案
+
+| 问题 | 解决方案 |
+|------|---------|
+| GitHub页面结构变化 | 增加爬虫容错，日志记录异常，定期检查 |
+| 请求被限流 | 增加User-Agent轮换、请求间隔、代理池 |
+| 中文图表乱码 | 配置matplotlib中文字体 |
+| 数据库查询慢 | 添加索引，使用批量插入 |
+| 报告生成耗时 | 异步生成，缓存图表 |
+
+---
+
+## 七、项目评估标准
+
+| 维度 | 权重 | 评估要点 |
+|------|------|---------|
+| **功能完整性** | 30% | 核心功能是否全部实现 |
+| **代码质量** | 25% | 可读性、模块化、异常处理 |
+| **数据准确性** | 20% | 爬取数据与实际一致 |
+| **报告质量** | 15% | 图表美观度、信息全面性 |
+| **文档与部署** | 10% | README完整性、运行流程 |
+
+---
+
+## 八、下一步行动
+
+1. **Fork/Clone** 项目模板仓库
+2. **安装依赖**：`pip install -r requirements.txt`
+3. **运行测试**：`python main.py --run-now` 测试单次爬取
+4. **开发启动**：按Phase 1→5顺序推进
+5. **每日验收**：检查当日报告是否生成
+
+---
+

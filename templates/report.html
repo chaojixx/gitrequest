@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GitHub Trending 日报 - {{ date }}</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <header class="hero">
+        <h1>🔥 GitHub Trending 日报</h1>
+        <p class="subtitle">报告日期：{{ date }} ｜ 统计范围：GitHub Trending（{{ since_label }}）</p>
+    </header>
+
+    <section class="stats">
+        <div class="card">
+            <div class="num">{{ total_repos }}</div>
+            <div class="label">总仓库数</div>
+        </div>
+        <div class="card">
+            <div class="num">{{ "{:,}".format(total_stars) }}</div>
+            <div class="label">总 Star 数</div>
+        </div>
+        <div class="card">
+            <div class="num">{{ viral_count }}</div>
+            <div class="label">爆款仓库（今日 Star &gt; 1000）</div>
+        </div>
+    </section>
+
+    <section class="charts">
+        <h2>📊 数据图表</h2>
+        <div class="chart-grid">
+            <figure>
+                <figcaption>语言分布（饼图）</figcaption>
+                <img src="{{ pie_chart }}" alt="语言分布饼图">
+            </figure>
+            <figure>
+                <figcaption>今日 Star Top 10（柱状图）</figcaption>
+                <img src="{{ bar_chart }}" alt="Top 10 柱状图">
+            </figure>
+            <figure class="wide">
+                <figcaption>过去 7 天 Star 趋势 Top 3（折线图）</figcaption>
+                <img src="{{ line_chart }}" alt="趋势折线图">
+            </figure>
+        </div>
+    </section>
+
+    <section class="table-section">
+        <h2>🏆 Top 20 仓库</h2>
+        <p class="hint">点击表头可排序</p>
+        <table id="repo-table">
+            <thead>
+                <tr>
+                    <th data-key="rank">排名</th>
+                    <th data-key="repo_name">仓库</th>
+                    <th data-key="language">语言</th>
+                    <th data-key="stars_today">今日 Star</th>
+                    <th data-key="total_stars">总 Star</th>
+                    <th data-key="total_forks">Fork</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in table_rows %}
+                <tr>
+                    <td>{{ row.rank }}</td>
+                    <td><a href="https://github.com/{{ row.repo_name }}">{{ row.repo_name }}</a></td>
+                    <td>{{ row.language }}</td>
+                    <td>{{ "{:,}".format(row.stars_today) }}</td>
+                    <td>{{ "{:,}".format(row.total_stars) }}</td>
+                    <td>{{ "{:,}".format(row.total_forks) }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </section>
+
+    <section class="lang-summary">
+        <h2>🌐 语言分布总结</h2>
+        <ul>
+            {% for lang, info in languages.items() %}
+            <li>
+                <strong>{{ lang }}</strong>：
+                {{ info.count }} 个仓库，共 {{ "{:,}".format(info.total_stars) }} Star
+                （占比 {{ "%.1f"|format(info.share * 100) }}%）
+            </li>
+            {% else %}
+            <li>暂无语言数据</li>
+            {% endfor %}
+        </ul>
+    </section>
+
+    <footer>
+        <p>由 GitHub Trending 自动化分析工具生成 ｜ 生成时间：{{ generated_at }}</p>
+    </footer>
+
+    <script>
+        // 简易表头排序
+        (function () {
+            const table = document.getElementById('repo-table');
+            const tbody = table.querySelector('tbody');
+            const rows = Array.from(tbody.querySelectorAll('tr'));
+            table.querySelectorAll('th').forEach((th, idx) => {
+                th.style.cursor = 'pointer';
+                th.addEventListener('click', () => {
+                    const key = th.dataset.key;
+                    const isNum = ['rank', 'stars_today', 'total_stars', 'total_forks'].includes(key);
+                    rows.sort((a, b) => {
+                        const av = a.cells[idx].textContent.replace(/,/g, '').trim();
+                        const bv = b.cells[idx].textContent.replace(/,/g, '').trim();
+                        return isNum ? (Number(av) - Number(bv)) : av.localeCompare(bv, 'zh');
+                    });
+                    tbody.append(...rows);
+                });
+            });
+        })();
+    </script>
+</body>
+</html>

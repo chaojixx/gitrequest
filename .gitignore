@@ -1,0 +1,17 @@
+# 运行时产物（自动生成）
+data/
+logs/
+reports/
+static/images/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 其他
+*.db
+.streamlit/
+.pytest_cache/
